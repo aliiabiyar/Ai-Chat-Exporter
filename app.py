@@ -60,6 +60,7 @@ from chatgpt_share_to_txt import (
     export_codex,
     export_gemini,
     render_transcript,
+    safe_filename,
     set_install_progress_callback,
 )
 
@@ -354,6 +355,7 @@ class ExporterApp:
         self.url_entry.bind("<FocusOut>", self._on_url_focus_out)
         self.url_var.trace_add("write", self._on_url_changed)
         self.service_var.trace_add("write", lambda *_: self._refresh_link_placeholder())
+        self._attach_context_menu(self.url_entry, is_url=True)
 
         # --- Save Output As Row ---
         ttk.Label(container, text="Save as", style="Field.TLabel").grid(
@@ -367,6 +369,7 @@ class ExporterApp:
             font=("TkDefaultFont", 11),
         )
         self.output_entry.grid(row=4, column=1, sticky="ew", pady=10)
+        self._attach_context_menu(self.output_entry, is_url=False)
 
         self.browse_button = ttk.Button(
             container,
@@ -439,6 +442,55 @@ class ExporterApp:
 
         self.root.bind("<Return>", lambda _event: self._start_export())
         self.url_entry.focus_set()
+
+    def _attach_context_menu(self, widget: ttk.Entry, is_url: bool = False) -> None:
+        c = self.colors
+        menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            background=c["menu_bg"],
+            foreground=c["menu_fg"],
+            activebackground=c["menu_active_bg"],
+            activeforeground=c["menu_active_fg"],
+        )
+
+        def do_cut() -> None:
+            widget.focus_set()
+            widget.event_generate("<<Cut>>")
+
+        def do_copy() -> None:
+            widget.focus_set()
+            widget.event_generate("<<Copy>>")
+
+        def do_paste() -> None:
+            widget.focus_set()
+            if is_url and self.url_var.get() == self.url_placeholder:
+                self.url_var.set("")
+                self.url_entry.configure(foreground=self.colors["input_fg"])
+            widget.event_generate("<<Paste>>")
+
+        def do_select_all() -> None:
+            widget.focus_set()
+            widget.select_range(0, "end")
+            widget.icursor("end")
+
+        menu.add_command(label="Cut", command=do_cut)
+        menu.add_command(label="Copy", command=do_copy)
+        menu.add_command(label="Paste", command=do_paste)
+        menu.add_separator()
+        menu.add_command(label="Select All", command=do_select_all)
+
+        def show_menu(event) -> None:
+            widget.focus_set()
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+        widget.bind("<Button-3>", show_menu)
+        if sys.platform == "darwin":
+            widget.bind("<Button-2>", show_menu)
+            widget.bind("<Control-Button-1>", show_menu)
 
     def _on_url_focus_in(self, _event=None) -> None:
         if self.url_var.get() == self.url_placeholder:
@@ -513,9 +565,10 @@ class ExporterApp:
         if detected in mapping:
             self.service_var.set(mapping[detected])
 
-        if Path(output).expanduser().exists() and not messagebox.askyesno(
+        dest_path = Path(output).expanduser()
+        if dest_path.name.lower() != "conversation.txt" and dest_path.exists() and not messagebox.askyesno(
             "Replace existing file?",
-            f"This file already exists:\n{Path(output).expanduser()}\n\nReplace it?",
+            f"This file already exists:\n{dest_path}\n\nReplace it?",
             parent=self.root,
         ):
             return
@@ -540,6 +593,13 @@ class ExporterApp:
 
             transcript = render_transcript(conversation, messages, share_url, service)
             destination = Path(output).expanduser()
+            if destination.name.lower() == "conversation.txt":
+                title = ""
+                if isinstance(conversation, dict):
+                    title = str(conversation.get("title") or conversation.get("snapshot_name") or "").strip()
+                destination = destination.with_name(
+                    safe_filename(title, f"{service}-conversation") + ".txt"
+                )
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(transcript, encoding="utf-8")
             self.events.put(("success", str(destination), len(messages), hidden_files))

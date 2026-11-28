@@ -38,6 +38,9 @@ import shutil
 import subprocess
 import sys
 import time
+
+if sys.getrecursionlimit() < 10000:
+    sys.setrecursionlimit(10000)
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -651,6 +654,9 @@ def fetch_claude_snapshot(share_url: str, timeout: float = 60.0) -> dict:
 import json
 import sys
 import time
+
+if sys.getrecursionlimit() < 10000:
+    sys.setrecursionlimit(10000)
 from playwright.sync_api import sync_playwright
 
 share_url = {share_url!r}
@@ -752,6 +758,9 @@ def fetch_claude_conversation(share_url: str, timeout: float = 60.0) -> Optional
 import json
 import sys
 import time
+
+if sys.getrecursionlimit() < 10000:
+    sys.setrecursionlimit(10000)
 from playwright.sync_api import sync_playwright
 
 share_url = {share_url!r}
@@ -2022,7 +2031,12 @@ def main(argv=None) -> int:
                     title = str(conversation.get("title") or conversation.get("snapshot_name") or "").strip()
                 fallback = f"{service}-conversation"
                 out_name = safe_filename(title, fallback) + ".txt"
-                out_path = Path(args.output) if args.output else Path(__file__).parent / "exported chats" / out_name
+                if args.output:
+                    out_path = Path(args.output)
+                    if out_path.name.lower() == "conversation.txt":
+                        out_path = out_path.with_name(out_name)
+                else:
+                    out_path = Path(__file__).parent / "exported chats" / out_name
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_text(transcript, encoding="utf-8")
                 print(f"Saved {len(messages)} messages to: {out_path.resolve()}")

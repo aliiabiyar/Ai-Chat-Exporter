@@ -218,11 +218,22 @@ private final class ExporterModel: ObservableObject {
             case .success(let snapshot):
                 let transcript = self.renderClaudeTranscript(snapshot: snapshot, sourceUrl: "https://claude.ai/share/\(shareId)")
                 do {
-                    let destURL = URL(fileURLWithPath: destination)
+                    var destURL = URL(fileURLWithPath: destination)
+                    if destURL.lastPathComponent.lowercased() == "conversation.txt" {
+                        let rawTitle = ((snapshot["snapshot_name"] as? String) ?? (snapshot["title"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let sanitized = rawTitle
+                            .replacingOccurrences(of: "/", with: "-")
+                            .replacingOccurrences(of: ":", with: "-")
+                            .replacingOccurrences(of: "\\", with: "-")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let fileName = (sanitized.isEmpty ? "claude-conversation" : String(sanitized.prefix(80))) + ".txt"
+                        destURL = destURL.deletingLastPathComponent().appendingPathComponent(fileName)
+                    }
                     try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try transcript.write(to: destURL, atomically: true, encoding: .utf8)
                     let rawMsgs = (snapshot["chat_messages"] as? [[String: Any]]) ?? []
-                    self.status = "Export complete: \(rawMsgs.count) messages saved to \(destination)"
+                    self.status = "Export complete: \(rawMsgs.count) messages saved to \(destURL.path)"
                     self.isError = false
                     self.shareLink = ""
                 } catch {
@@ -328,7 +339,13 @@ private final class ExporterModel: ObservableObject {
                     self.isExporting = false
                     self.installProgress = nil
                     if process.terminationStatus == 0 {
-                        self.status = "Export complete. Saved to \(destination)"
+                        let savedLine = outputLines.first(where: { $0.contains("Saved ") && $0.contains(" to: ") })
+                        if let savedLine, let range = savedLine.range(of: " to: ") {
+                            let actualPath = String(savedLine[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            self.status = "Export complete. Saved to \(actualPath)"
+                        } else {
+                            self.status = "Export complete. Saved to \(destination)"
+                        }
                         self.isError = false
                         self.shareLink = ""
                     } else {
