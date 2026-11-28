@@ -6,9 +6,49 @@ from __future__ import annotations
 
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
+
+
+def _maybe_reexec_modern_tk() -> None:
+    """On macOS, avoid Apple's deprecated Tk 8.5 if a newer Homebrew/Python Tk is available."""
+    if (
+        sys.platform != "darwin"
+        or getattr(sys, "frozen", False)
+        or os.environ.get("_AI_EXPORTER_REEXEC") == "1"
+    ):
+        return
+    if not (sys.executable.startswith("/usr/") or sys.executable.startswith("/Library/Developer/")):
+        return
+
+    candidates: list[str] = []
+    for name in ("python3.14", "python3.13", "python3.12", "python3.11", "python3"):
+        for prefix in ("/opt/homebrew/bin", "/usr/local/bin"):
+            p = os.path.join(prefix, name)
+            if os.path.isfile(p) and os.access(p, os.X_OK) and p not in candidates:
+                candidates.append(p)
+        w = shutil.which(name)
+        if w and w not in candidates and not w.startswith("/usr/") and not w.startswith("/Library/Developer/"):
+            candidates.append(w)
+
+    for cand in candidates:
+        try:
+            res = subprocess.run(
+                [cand, "-c", "import tkinter; assert tkinter.TkVersion >= 8.6"],
+                capture_output=True,
+                timeout=3,
+            )
+            if res.returncode == 0:
+                os.environ["_AI_EXPORTER_REEXEC"] = "1"
+                os.execv(cand, [cand, *sys.argv])
+        except Exception:
+            continue
+
+
+_maybe_reexec_modern_tk()
+
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
