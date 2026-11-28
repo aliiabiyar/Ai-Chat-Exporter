@@ -80,6 +80,9 @@ rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp ".swift-build/ChatGPTShareExporter" "$CONTENTS/MacOS/ChatGPTShareExporter"
 cp "dist/ExporterCore" "$CONTENTS/Resources/ExporterCore"
+if [ -f "Sources/ChatGPTShareExporter/AppIcon.icns" ]; then
+  cp "Sources/ChatGPTShareExporter/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
+fi
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -87,6 +90,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>ChatGPTShareExporter</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>com.aliabiyar.ai-chat-exporter</string>
   <key>CFBundleDisplayName</key><string>AI Chat Exporter</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
