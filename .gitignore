@@ -1,0 +1,36 @@
+# Generated output files
+*.txt
+*.json
+exported chats/
+
+# Python & Build artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.build/
+.build_venv/
+.build_macos_venv/
+.pyinstaller_cache/
+build/
+dist/
+*.spec
+
+# Swift
+.swift-build/
+.swift-module-cache/
+.swift-cache/
+.swift-config/
+.swift-security/
+
+# Playwright venv (auto-installed for Claude support)
+.playwright_venv/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

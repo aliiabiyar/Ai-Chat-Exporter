@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Modern themed Tkinter desktop interface for the share transcript exporter."""
+
+from __future__ import annotations
+
+import os
+import queue
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from chatgpt_share_to_txt import (
+    detect_service,
+    export_chatgpt,
+    export_claude,
+    export_codex,
+    export_gemini,
+    render_transcript,
+    set_install_progress_callback,
+)
+
+
+APP_NAME = "AI Chat Exporter"
+WINDOW_TITLE = "AI Chat Exporter"
+
+
+def is_dark_mode() -> bool:
+    """Detect if macOS or Windows is currently in Dark Mode."""
+    if sys.platform == "darwin":
+        try:
+            cmd = ["defaults", "read", "-g", "AppleInterfaceStyle"]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=1)
+            return res.stdout.strip().lower() == "dark"
+        except Exception:
+            pass
+    elif sys.platform == "win32":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            )
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return value == 0
+        except Exception:
+            pass
+    return False
+
+
+def get_theme_colors(dark: bool) -> dict[str, str]:
+    if dark:
+        return {
+            "bg": "#1e1e1e",
+            "card_bg": "#2d2d30",
+            "fg": "#f0f0f0",
+            "fg_muted": "#a0a0a0",
+            "fg_placeholder": "#707070",
+            "input_bg": "#3c3c3c",
+            "input_fg": "#ffffff",
+            "input_border": "#555555",
+            "input_border_focus": "#4da6ff",
+            "btn_primary_bg": "#2a7de1",
+            "btn_primary_fg": "#ffffff",
+            "btn_primary_active": "#1a5eb8",
+            "btn_secondary_bg": "#404040",
+            "btn_secondary_fg": "#e0e0e0",
+            "btn_secondary_active": "#505050",
+            "menu_bg": "#2d2d30",
+            "menu_fg": "#f0f0f0",
+            "menu_active_bg": "#2a7de1",
+            "menu_active_fg": "#ffffff",
+            "divider": "#404040",
+            "select_bg": "#4da6ff",
+        }
+    return {
+        "bg": "#f0f0f0",
+        "card_bg": "#ffffff",
+        "fg": "#1a1a1a",
+        "fg_muted": "#666666",
+        "fg_placeholder": "#999999",
+        "input_bg": "#ffffff",
+        "input_fg": "#1a1a1a",
+        "input_border": "#cccccc",
+        "input_border_focus": "#2a7de1",
+        "btn_primary_bg": "#2a7de1",
+        "btn_primary_fg": "#ffffff",
+        "btn_primary_active": "#1a5eb8",
+        "btn_secondary_bg": "#e0e0e0",
+        "btn_secondary_fg": "#1a1a1a",
+        "btn_secondary_active": "#cccccc",
+        "menu_bg": "#ffffff",
+        "menu_fg": "#1a1a1a",
+        "menu_active_bg": "#2a7de1",
+        "menu_active_fg": "#ffffff",
+        "divider": "#d0d0d0",
+        "select_bg": "#2a7de1",
+    }
+
+
+def default_output_path() -> Path:
+    if getattr(sys, "frozen", False):
+        base = Path.home() / "Documents" / APP_NAME
+    else:
+        base = Path(__file__).parent
+    return base / "exported chats" / "conversation.txt"
+
+
+class ExporterApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title(WINDOW_TITLE)
+        self.root.minsize(640, 480)
+        self.root.geometry("740x520")
+
+        self.dark = is_dark_mode()
+        self.colors = get_theme_colors(self.dark)
+
+        self.service_var = tk.StringVar(value="ChatGPT / Codex")
+        self.url_var = tk.StringVar()
+        self.url_placeholder = "https://chatgpt.com/share/…"
+        self.output_var = tk.StringVar(value=str(default_output_path()))
+        self.status_var = tk.StringVar(value="Paste a public share link to get started.")
+        self.events: queue.Queue[tuple] = queue.Queue()
+
+        self._setup_ttk_style()
+        self._build_ui()
+        self.root.after(120, self._process_events)
+
+    def _setup_ttk_style(self) -> None:
+        """Configure ttk styles using 'clam' theme for full color control."""
+        c = self.colors
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        # TCombobox style
+        style.configure(
+            "Custom.TCombobox",
+            fieldbackground=c["input_bg"],
+            background=c["btn_secondary_bg"],
+            foreground=c["input_fg"],
+            bordercolor=c["input_border"],
+            lightcolor=c["input_bg"],
+            darkcolor=c["input_bg"],
+            selectbackground=c["select_bg"],
+            selectforeground=c["btn_primary_fg"],
+            arrowcolor=c["fg"],
+            padding=(10, 8),
+        )
+        style.map(
+            "Custom.TCombobox",
+            fieldbackground=[("readonly", c["input_bg"])],
+            foreground=[("readonly", c["input_fg"])],
+            bordercolor=[("focus", c["input_border_focus"])],
+        )
+
+        # TEntry style
+        style.configure(
+            "Custom.TEntry",
+            fieldbackground=c["input_bg"],
+            foreground=c["input_fg"],
+            bordercolor=c["input_border"],
+            lightcolor=c["input_bg"],
+            darkcolor=c["input_bg"],
+            selectbackground=c["select_bg"],
+            selectforeground=c["btn_primary_fg"],
+            insertcolor=c["input_fg"],
+            padding=(10, 8),
+        )
+        style.map(
+            "Custom.TEntry",
+            bordercolor=[("focus", c["input_border_focus"])],
+        )
+
+        # TButton styles
+        style.configure(
+            "Primary.TButton",
+            background=c["btn_primary_bg"],
+            foreground=c["btn_primary_fg"],
+            bordercolor=c["btn_primary_bg"],
+            lightcolor=c["btn_primary_bg"],
+            darkcolor=c["btn_primary_bg"],
+            padding=(20, 10),
+            font=("TkDefaultFont", 12, "bold"),
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", c["btn_primary_active"]), ("disabled", c["divider"])],
+            foreground=[("disabled", c["fg_muted"])],
+        )
+
+        style.configure(
+            "Secondary.TButton",
+            background=c["btn_secondary_bg"],
+            foreground=c["btn_secondary_fg"],
+            bordercolor=c["input_border"],
+            lightcolor=c["btn_secondary_bg"],
+            darkcolor=c["btn_secondary_bg"],
+            padding=(14, 8),
+            font=("TkDefaultFont", 11),
+        )
+        style.map(
+            "Secondary.TButton",
+            background=[("active", c["btn_secondary_active"]), ("disabled", c["divider"])],
+            foreground=[("disabled", c["fg_muted"])],
+        )
+
+        # TLabel
+        style.configure(
+            "Title.TLabel",
+            background=c["bg"],
+            foreground=c["fg"],
+            font=("TkDefaultFont", 20, "bold"),
+        )
+        style.configure(
+            "Subtitle.TLabel",
+            background=c["bg"],
+            foreground=c["fg_muted"],
+            font=("TkDefaultFont", 11),
+        )
+        style.configure(
+            "Field.TLabel",
+            background=c["bg"],
+            foreground=c["fg"],
+            font=("TkDefaultFont", 12, "bold"),
+        )
+        style.configure(
+            "Status.TLabel",
+            background=c["bg"],
+            foreground=c["fg"],
+            font=("TkDefaultFont", 11),
+        )
+        style.configure(
+            "Footer.TLabel",
+            background=c["bg"],
+            foreground=c["fg_muted"],
+            font=("TkDefaultFont", 10),
+        )
+
+        # TFrame
+        style.configure("Main.TFrame", background=c["bg"])
+
+        # Progressbar
+        style.configure(
+            "Custom.Horizontal.TProgressbar",
+            troughcolor=c["card_bg"],
+            background=c["btn_primary_bg"],
+            bordercolor=c["input_border"],
+            lightcolor=c["btn_primary_bg"],
+            darkcolor=c["btn_primary_active"],
+        )
+
+        # Combobox dropdown listbox
+        self.root.option_add("*TCombobox*Listbox.background", c["menu_bg"])
+        self.root.option_add("*TCombobox*Listbox.foreground", c["menu_fg"])
+        self.root.option_add("*TCombobox*Listbox.selectBackground", c["menu_active_bg"])
+        self.root.option_add("*TCombobox*Listbox.selectForeground", c["menu_active_fg"])
+        self.root.option_add("*TCombobox*Listbox.font", ("TkDefaultFont", 11))
+
+    def _build_ui(self) -> None:
+        c = self.colors
+        self.root.configure(background=c["bg"])
+
+        # Main container
+        container = ttk.Frame(self.root, style="Main.TFrame", padding=(30, 24))
+        container.pack(fill="both", expand=True)
+        container.columnconfigure(1, weight=1)
+
+        # Title
+        ttk.Label(
+            container, text="AI Chat Exporter", style="Title.TLabel"
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+
+        # Subtitle
+        ttk.Label(
+            container,
+            text="Export public chats from ChatGPT, Claude, and Gemini into clean text files.",
+            style="Subtitle.TLabel",
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 24))
+
+        # --- Service Row ---
+        ttk.Label(container, text="Service", style="Field.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 16), pady=10
+        )
+
+        self.service_box = ttk.Combobox(
+            container,
+            textvariable=self.service_var,
+            values=["ChatGPT / Codex", "Claude", "Gemini"],
+            state="readonly",
+            style="Custom.TCombobox",
+            font=("TkDefaultFont", 11),
+        )
+        self.service_box.grid(row=2, column=1, columnspan=2, sticky="ew", pady=10)
+
+        # --- Share Link Row ---
+        ttk.Label(container, text="Share link", style="Field.TLabel").grid(
+            row=3, column=0, sticky="w", padx=(0, 16), pady=10
+        )
+
+        self.url_entry = ttk.Entry(
+            container,
+            textvariable=self.url_var,
+            style="Custom.TEntry",
+            font=("TkDefaultFont", 11),
+        )
+        self.url_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=10)
+
+        self._refresh_link_placeholder()
+        self.url_entry.bind("<FocusIn>", self._on_url_focus_in)
+        self.url_entry.bind("<FocusOut>", self._on_url_focus_out)
+        self.url_var.trace_add("write", self._on_url_changed)
+        self.service_var.trace_add("write", lambda *_: self._refresh_link_placeholder())
+
+        # --- Save Output As Row ---
+        ttk.Label(container, text="Save as", style="Field.TLabel").grid(
+            row=4, column=0, sticky="w", padx=(0, 16), pady=10
+        )
+
+        self.output_entry = ttk.Entry(
+            container,
+            textvariable=self.output_var,
+            style="Custom.TEntry",
+            font=("TkDefaultFont", 11),
+        )
+        self.output_entry.grid(row=4, column=1, sticky="ew", pady=10)
+
+        self.browse_button = ttk.Button(
+            container,
+            text="Browse…",
+            command=self._browse_output,
+            style="Secondary.TButton",
+            cursor="pointinghand" if sys.platform == "darwin" else "hand2",
+        )
+        self.browse_button.grid(row=4, column=2, sticky="e", padx=(10, 0), pady=10)
+
+        # --- Action Button Row ---
+        self.export_button = ttk.Button(
+            container,
+            text="Export chat",
+            command=self._start_export,
+            style="Primary.TButton",
+            cursor="pointinghand" if sys.platform == "darwin" else "hand2",
+        )
+        self.export_button.grid(row=5, column=1, sticky="w", pady=(20, 12))
+
+        # --- Progress Frame ---
+        self.progress_frame = ttk.Frame(container, style="Main.TFrame")
+        self.progress_frame.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 4))
+        self.progress_frame.columnconfigure(0, weight=1)
+
+        self.progress_title = ttk.Label(
+            self.progress_frame, text="", style="Status.TLabel"
+        )
+        self.progress_title.grid(row=0, column=0, sticky="ew")
+
+        self.progress_bar = ttk.Progressbar(
+            self.progress_frame,
+            mode="determinate",
+            maximum=100,
+            style="Custom.Horizontal.TProgressbar",
+        )
+        self.progress_bar.grid(row=1, column=0, sticky="ew", pady=(6, 4))
+
+        self.progress_details = ttk.Label(
+            self.progress_frame, text="", style="Footer.TLabel"
+        )
+        self.progress_details.grid(row=2, column=0, sticky="ew")
+        self.progress_frame.grid_remove()
+
+        # --- Divider ---
+        ttk.Separator(container, orient="horizontal").grid(
+            row=7, column=0, columnspan=3, sticky="ew", pady=(16, 14)
+        )
+
+        # --- Status Label ---
+        self.status_label = ttk.Label(
+            container,
+            textvariable=self.status_var,
+            wraplength=640,
+            justify="left",
+            anchor="w",
+            style="Status.TLabel",
+        )
+        self.status_label.grid(row=8, column=0, columnspan=3, sticky="ew")
+
+        # --- Footer Note ---
+        ttk.Label(
+            container,
+            text="Supports ChatGPT, Codex, Claude, and Gemini public share links without external dependencies.",
+            wraplength=640,
+            justify="left",
+            anchor="w",
+            style="Footer.TLabel",
+        ).grid(row=9, column=0, columnspan=3, sticky="ew", pady=(18, 0))
+
+        self.root.bind("<Return>", lambda _event: self._start_export())
+        self.url_entry.focus_set()
+
+    def _on_url_focus_in(self, _event=None) -> None:
+        if self.url_var.get() == self.url_placeholder:
+            self.url_var.set("")
+            self.url_entry.configure(foreground=self.colors["input_fg"])
+
+    def _on_url_focus_out(self, _event=None) -> None:
+        if not self.url_var.get().strip():
+            self.url_var.set(self.url_placeholder)
+            self.url_entry.configure(foreground=self.colors["fg_placeholder"])
+
+    def _on_url_changed(self, *_) -> None:
+        text = self.url_var.get().strip()
+        if not text or text == self.url_placeholder:
+            return
+        detected = detect_service(text)
+        if detected != "unknown":
+            mapping = {
+                "chatgpt": "ChatGPT / Codex",
+                "codex": "ChatGPT / Codex",
+                "claude": "Claude",
+                "gemini": "Gemini",
+            }
+            if detected in mapping and self.service_var.get() != mapping[detected]:
+                self.service_var.set(mapping[detected])
+
+    def _refresh_link_placeholder(self) -> None:
+        placeholders = {
+            "ChatGPT / Codex": "https://chatgpt.com/share/…",
+            "Claude": "https://claude.ai/share/…",
+            "Gemini": "https://share.gemini.google/…",
+        }
+        self.url_placeholder = placeholders.get(self.service_var.get(), placeholders["ChatGPT / Codex"])
+        current = self.url_var.get()
+        if not current or current in placeholders.values():
+            self.url_var.set(self.url_placeholder)
+            self.url_entry.configure(foreground=self.colors["fg_placeholder"])
+
+    def _browse_output(self) -> None:
+        current = Path(self.output_var.get()).expanduser()
+        selected = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Choose where to save the transcript",
+            initialdir=str(current.parent if current.parent.exists() else Path.home()),
+            initialfile=current.name or "conversation.txt",
+            defaultextension=".txt",
+            filetypes=(("Text files", "*.txt"), ("All files", "*.*")),
+        )
+        if selected:
+            self.output_var.set(selected)
+
+    def _start_export(self) -> None:
+        url = self.url_var.get().strip()
+        if url == self.url_placeholder:
+            url = ""
+        output = self.output_var.get().strip()
+        if not url:
+            messagebox.showwarning("Share link required", "Paste a ChatGPT, Codex, Claude, or Gemini share link.", parent=self.root)
+            self.url_entry.focus_set()
+            return
+        if not output:
+            messagebox.showwarning("Save location required", "Choose the output file path.", parent=self.root)
+            return
+
+        detected = detect_service(url)
+        if detected == "unknown":
+            messagebox.showerror("Unsupported link", "This does not look like a supported ChatGPT, Codex, Claude, or Gemini share link.", parent=self.root)
+            return
+
+        # Auto-match service
+        mapping = {"chatgpt": "ChatGPT / Codex", "codex": "ChatGPT / Codex", "claude": "Claude", "gemini": "Gemini"}
+        if detected in mapping:
+            self.service_var.set(mapping[detected])
+
+        if Path(output).expanduser().exists() and not messagebox.askyesno(
+            "Replace existing file?",
+            f"This file already exists:\n{Path(output).expanduser()}\n\nReplace it?",
+            parent=self.root,
+        ):
+            return
+
+        self._set_busy(True, "Exporting conversation…")
+        threading.Thread(target=self._export_worker, args=(url, output, detected), daemon=True).start()
+
+    def _export_worker(self, url: str, output: str, service: str) -> None:
+        set_install_progress_callback(
+            lambda progress: self.events.put(("install_progress", progress))
+        )
+        try:
+            hidden_files = False
+            if service == "claude":
+                share_url, conversation, messages, hidden_files = export_claude(url)
+            elif service == "codex":
+                share_url, conversation, messages = export_codex(url)
+            elif service == "gemini":
+                share_url, conversation, messages = export_gemini(url)
+            else:
+                share_url, conversation, messages = export_chatgpt(url)
+
+            transcript = render_transcript(conversation, messages, share_url, service)
+            destination = Path(output).expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(transcript, encoding="utf-8")
+            self.events.put(("success", str(destination), len(messages), hidden_files))
+        except Exception as exc:
+            self.events.put(("error", str(exc)))
+        finally:
+            set_install_progress_callback(None)
+
+    def _set_busy(self, busy: bool, status: str) -> None:
+        state = "disabled" if busy else "normal"
+        # ttk widgets use state() method differently
+        if busy:
+            self.export_button.state(["disabled"])
+            self.browse_button.state(["disabled"])
+            self.service_box.state(["disabled"])
+            self.url_entry.state(["disabled"])
+            self.output_entry.state(["disabled"])
+        else:
+            self.export_button.state(["!disabled"])
+            self.browse_button.state(["!disabled"])
+            self.service_box.state(["!disabled", "readonly"])
+            self.url_entry.state(["!disabled"])
+            self.output_entry.state(["!disabled"])
+
+        self.status_var.set(status)
+        self.export_button.configure(text="Exporting…" if busy else "Export chat")
+        if not busy:
+            self.progress_bar.stop()
+            self.progress_frame.grid_remove()
+
+    def _process_events(self) -> None:
+        try:
+            while True:
+                event = self.events.get_nowait()
+                if event[0] == "install_progress":
+                    self._update_install_progress(event[1])
+                elif event[0] == "success":
+                    _, path, count, hidden_files = event
+                    message = f"✅ Export complete: {count} messages saved to:\n{path}"
+                    if hidden_files:
+                        message += "\n⚠️ Claude hides some pasted files in shared chats."
+                    self._set_busy(False, message)
+                    self.url_var.set("")
+                    self.url_entry.focus_set()
+                else:
+                    self._set_busy(False, f"❌ Export failed: {event[1]}")
+                    messagebox.showerror("Export failed", event[1], parent=self.root)
+        except queue.Empty:
+            pass
+        self.root.after(120, self._process_events)
+
+    def _update_install_progress(self, progress: dict) -> None:
+        if progress.get("kind") == "complete":
+            self.progress_bar.stop()
+            self.progress_frame.grid_remove()
+            return
+
+        self.progress_frame.grid()
+        label = progress.get("label", "Preparing support…")
+        self.progress_title.configure(text=label)
+        total = int(progress.get("total") or 0)
+        downloaded = int(progress.get("downloaded") or 0)
+        if total > 0:
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate", maximum=total, value=downloaded)
+            speed = int(progress.get("speed") or 0)
+            eta = progress.get("eta")
+            detail = f"{self._format_size(downloaded)} of {self._format_size(total)}"
+            if speed > 0:
+                detail += f"  ·  {self._format_size(speed)}/s"
+            if eta is not None:
+                detail += f"  ·  about {self._format_duration(int(eta))} left"
+            self.progress_details.configure(text=detail)
+        else:
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.start(10)
+            self.progress_details.configure(text="Connecting…")
+
+    @staticmethod
+    def _format_size(size: int) -> str:
+        for unit in ("B", "KB", "MB", "GB"):
+            if size < 1000 or unit == "GB":
+                return f"{size:.1f} {unit}" if unit != "B" else f"{size} B"
+            size /= 1000
+        return f"{size:.1f} GB"
+
+    @staticmethod
+    def _format_duration(seconds: int) -> str:
+        minutes, seconds = divmod(seconds, 60)
+        return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+
+def main() -> None:
+    root = tk.Tk()
+    ExporterApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
