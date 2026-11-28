@@ -1389,14 +1389,16 @@ def extract_messages(conversation: dict) -> list[dict]:
 
     visited: set[str] = set()
 
-    def dfs(node_id: str):
-        if node_id in visited or node_id not in by_id:
-            return
-        visited.add(node_id)
-        w = by_id[node_id]
-        emit(wrapper_message(w))
-        for child in children_of(w):
-            dfs(child)
+    def dfs(start_id: str):
+        stack = [start_id]
+        while stack:
+            node_id = stack.pop()
+            if node_id in visited or node_id not in by_id:
+                continue
+            visited.add(node_id)
+            w = by_id[node_id]
+            emit(wrapper_message(w))
+            stack.extend(reversed(children_of(w)))
 
     referenced: set[str] = set()
     for w in wrappers:
