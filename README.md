@@ -6,7 +6,7 @@ Export public **ChatGPT**, **Codex**, **Claude**, and **Gemini** share links int
 
 ---
 
-<!-- 🖼️ To add screenshots: drag & drop your images here on GitHub's web editor, or place them in an `assets/` folder -->
+![AI Chat Exporter](assets/screenshot.png)
 
 ## ✨ Features
 
