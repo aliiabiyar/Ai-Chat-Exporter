@@ -58,6 +58,7 @@ echo Building AI Chat Exporter for Windows...
     --exclude-module doctest ^
     --exclude-module test ^
     --add-data "chatgpt_share_to_txt.py;." ^
+    --add-data "assets\qr;assets\qr" ^
     app.py
 
 if errorlevel 1 (

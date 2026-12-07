@@ -29,12 +29,60 @@ private enum Palette {
     static let cyan = Color(red: 0.35, green: 0.82, blue: 0.89)
 }
 
+private enum SidebarTab: Equatable {
+    case export
+    case donate
+}
+
+private enum DonationNetwork: String, CaseIterable, Identifiable {
+    case usdtTrc20 = "USDT (TRC20)"
+    case usdtBep20 = "USDT (BEP20)"
+    case tron = "Tron"
+    case btc = "BTC (BTC)"
+
+    var id: String { rawValue }
+
+    var qrResourceName: String {
+        switch self {
+        case .usdtTrc20: "qr_usdt_trc20"
+        case .usdtBep20: "qr_usdt_bep20"
+        case .tron: "qr_tron"
+        case .btc: "qr_btc"
+        }
+    }
+
+    var address: String {
+        switch self {
+        case .usdtTrc20: "TNF5Jaq5DQDCN5UaAXZkgzAdD6DMh8JaLx"
+        case .usdtBep20: "0xaA2569c66Dc36eED20B6bc4e96912194a0829639"
+        case .tron: "TNF5Jaq5DQDCN5UaAXZkgzAdD6DMh8JaLx"
+        case .btc: "bc1q46gca262eu24wg7frym0ush4su0xpf85rk24yg"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .usdtTrc20: Color(red: 0.15, green: 0.78, blue: 0.58)
+        case .usdtBep20: Color(red: 0.95, green: 0.73, blue: 0.18)
+        case .tron: Color(red: 0.92, green: 0.25, blue: 0.30)
+        case .btc: Color(red: 0.97, green: 0.58, blue: 0.10)
+        }
+    }
+}
+
 private enum ExportService: String, CaseIterable, Identifiable, Equatable {
     case chatgpt = "ChatGPT / Codex"
     case claude = "Claude"
     case gemini = "Gemini"
     var id: String { rawValue }
     var symbol: String { self == .claude ? "sparkle" : (self == .gemini ? "star.circle" : "bubble.left.and.bubble.right") }
+    var logoName: String {
+        switch self {
+        case .chatgpt: "logo_chatgpt"
+        case .claude: "logo_claude"
+        case .gemini: "logo_gemini"
+        }
+    }
     var subtitle: String {
         switch self {
         case .chatgpt: "chatgpt.com/share or chatgpt.com/s/cx_…"
@@ -140,6 +188,9 @@ private final class ExporterModel: ObservableObject {
     @Published var isError = false
     @Published var showError = false
     @Published var installProgress: InstallProgress?
+    @Published var activeTab: SidebarTab = .export
+    @Published var selectedNetwork: DonationNetwork = .usdtTrc20
+    @Published var copiedAddress = false
 
     private var claudeExporter: ClaudeWebKitExporter?
 
@@ -391,7 +442,11 @@ private struct ExporterView: View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(Palette.line).frame(width: 1)
-            mainPanel
+            if model.activeTab == .export {
+                mainPanel
+            } else {
+                donatePanel
+            }
         }
         .background(Palette.canvas)
         .onAppear {
@@ -422,15 +477,26 @@ private struct ExporterView: View {
 
             Text("WORKSPACE").font(.system(size: 10, weight: .semibold)).tracking(1.2).foregroundStyle(Palette.muted.opacity(0.8))
                 .padding(.horizontal, 20).padding(.bottom, 10)
-            HStack(spacing: 11) {
-                Image(systemName: "square.and.arrow.down.fill").font(.system(size: 13, weight: .medium))
-                Text("Export chat").font(.system(size: 13, weight: .medium))
-                Spacer()
+
+            VStack(spacing: 6) {
+                sidebarButton(
+                    title: "Export chat",
+                    icon: "square.and.arrow.down.fill",
+                    selected: model.activeTab == .export,
+                    accent: Palette.accent
+                ) {
+                    model.activeTab = .export
+                }
+
+                sidebarButton(
+                    title: "Buy me a coffee",
+                    icon: "cup.and.saucer.fill",
+                    selected: model.activeTab == .donate,
+                    accent: Color(red: 0.97, green: 0.70, blue: 0.28)
+                ) {
+                    model.activeTab = .donate
+                }
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(Palette.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(Palette.accent).frame(width: 3, height: 20).padding(.leading, 1) }
             .padding(.horizontal, 12)
 
             Spacer()
@@ -447,13 +513,6 @@ private struct ExporterView: View {
 
     private var mainPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Export chat").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.muted)
-                Spacer()
-                Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.muted)
-            }
-            .padding(.bottom, 30)
-
             Text("Save a conversation").font(.system(size: 27, weight: .semibold, design: .rounded)).tracking(-0.5)
             Text("Turn a public AI chat into a text file.")
                 .font(.system(size: 13)).foregroundStyle(Palette.muted).padding(.top, 6)
@@ -527,7 +586,147 @@ private struct ExporterView: View {
             Spacer(minLength: 20)
         }
         .padding(.horizontal, 34)
-        .padding(.top, 26)
+        .padding(.top, 34)
+        .frame(maxWidth: 760, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func sidebarButton(title: String, icon: String, selected: Bool, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? accent : Palette.muted)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? .white : Palette.muted)
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(selected ? accent.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(alignment: .leading) {
+                if selected {
+                    RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 3, height: 20).padding(.leading, 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var donatePanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.97, green: 0.70, blue: 0.28))
+                Text("Buy me a coffee")
+                    .font(.system(size: 27, weight: .semibold, design: .rounded)).tracking(-0.5)
+            }
+            Text("If AI Chat Exporter helps you, you can support its development via crypto.")
+                .font(.system(size: 13)).foregroundStyle(Palette.muted).padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 9) {
+                    fieldLabel("NETWORK", detail: "Select a network to view QR code")
+                    HStack(spacing: 8) {
+                        ForEach(DonationNetwork.allCases) { network in
+                            let selected = model.selectedNetwork == network
+                            Button {
+                                model.selectedNetwork = network
+                                model.copiedAddress = false
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(network.accentColor)
+                                        .frame(width: 7, height: 7)
+                                    Text(network.rawValue)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(selected ? .white : Palette.muted)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12).padding(.vertical, 10)
+                                .frame(maxWidth: .infinity)
+                                .background(selected ? network.accentColor.opacity(0.16) : Palette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? network.accentColor.opacity(0.65) : Palette.line, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                VStack(spacing: 16) {
+                    if let url = Bundle.main.url(forResource: model.selectedNetwork.qrResourceName, withExtension: "png"),
+                       let qrImage = NSImage(contentsOf: url) {
+                        Image(nsImage: qrImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: 200, height: 200)
+                            .padding(12)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                            .shadow(color: Color.black.opacity(0.25), radius: 12, y: 6)
+                    }
+
+                    VStack(spacing: 8) {
+                        Text("\(model.selectedNetwork.rawValue) Wallet Address")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.muted)
+
+                        HStack(spacing: 10) {
+                            Text(model.selectedNetwork.address)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Spacer(minLength: 8)
+
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(model.selectedNetwork.address, forType: .string)
+                                model.copiedAddress = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    model.copiedAddress = false
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: model.copiedAddress ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(model.copiedAddress ? "Copied!" : "Copy")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(model.copiedAddress ? Color.green.opacity(0.75) : Palette.accent, in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(Palette.raised, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.line, lineWidth: 1))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .padding(20)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.line, lineWidth: 1))
+            .padding(.top, 26)
+
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(model.selectedNetwork.accentColor)
+                Text("Please send only via the \(model.selectedNetwork.rawValue) network.")
+                    .foregroundStyle(Palette.muted)
+            }
+            .font(.system(size: 12)).padding(.top, 16)
+
+            Spacer(minLength: 20)
+        }
+        .padding(.horizontal, 34)
+        .padding(.top, 34)
         .frame(maxWidth: 760, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -540,8 +739,7 @@ private struct ExporterView: View {
                     let selected = model.service == service
                     Button { model.service = service } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: service.symbol).font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(selected ? Palette.accent : Palette.muted)
+                            serviceLogo(for: service, selected: selected)
                                 .frame(width: 32, height: 32).background(Palette.raised, in: RoundedRectangle(cornerRadius: 8))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(service.rawValue).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
@@ -559,6 +757,23 @@ private struct ExporterView: View {
                     .disabled(model.isExporting)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func serviceLogo(for service: ExportService, selected: Bool) -> some View {
+        if let url = Bundle.main.url(forResource: service.logoName, withExtension: "png"),
+           let nsImage = NSImage(contentsOf: url) {
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 18, height: 18)
+                .opacity(selected ? 1.0 : 0.85)
+        } else {
+            Image(systemName: service.symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(selected ? Palette.accent : Palette.muted)
         }
     }
 

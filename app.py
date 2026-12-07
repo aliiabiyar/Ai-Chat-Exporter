@@ -68,6 +68,18 @@ from chatgpt_share_to_txt import (
 APP_NAME = "AI Chat Exporter"
 WINDOW_TITLE = "AI Chat Exporter"
 
+DONATION_NETWORKS = [
+    ("USDT (TRC20)", "qr_usdt_trc20.png", "TNF5Jaq5DQDCN5UaAXZkgzAdD6DMh8JaLx"),
+    ("USDT (BEP20)", "qr_usdt_bep20.png", "0xaA2569c66Dc36eED20B6bc4e96912194a0829639"),
+    ("Tron", "qr_tron.png", "TNF5Jaq5DQDCN5UaAXZkgzAdD6DMh8JaLx"),
+    ("BTC (BTC)", "qr_btc.png", "bc1q46gca262eu24wg7frym0ush4su0xpf85rk24yg"),
+]
+
+
+def _resource_path(*parts: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base.joinpath(*parts)
+
 
 def is_dark_mode() -> bool:
     """Detect if macOS or Windows is currently in Dark Mode."""
@@ -310,10 +322,19 @@ class ExporterApp:
         container.pack(fill="both", expand=True)
         container.columnconfigure(1, weight=1)
 
-        # Title
+        # Title + Donate button
         ttk.Label(
             container, text="AI Chat Exporter", style="Title.TLabel"
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+
+        self.donate_button = ttk.Button(
+            container,
+            text="☕ Buy me a coffee",
+            command=self._open_donate_dialog,
+            style="Secondary.TButton",
+            cursor="pointinghand" if sys.platform == "darwin" else "hand2",
+        )
+        self.donate_button.grid(row=0, column=2, sticky="e", pady=(0, 4))
 
         # Subtitle
         ttk.Label(
@@ -442,6 +463,99 @@ class ExporterApp:
 
         self.root.bind("<Return>", lambda _event: self._start_export())
         self.url_entry.focus_set()
+
+    def _open_donate_dialog(self) -> None:
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        win.title("Buy me a coffee")
+        win.configure(background=c["bg"])
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+
+        frame = ttk.Frame(win, style="Main.TFrame", padding=(24, 20))
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(
+            frame, text="☕ Buy me a coffee", style="Title.TLabel"
+        ).pack(anchor="w")
+        ttk.Label(
+            frame,
+            text="Select a network below to scan the QR code or copy the wallet address.",
+            style="Subtitle.TLabel",
+        ).pack(anchor="w", pady=(4, 16))
+
+        btn_row = ttk.Frame(frame, style="Main.TFrame")
+        btn_row.pack(fill="x", pady=(0, 16))
+
+        qr_container = tk.Frame(frame, background="#ffffff", padx=12, pady=12)
+        qr_container.pack(pady=(0, 14))
+        qr_label = tk.Label(qr_container, background="#ffffff")
+        qr_label.pack()
+
+        addr_var = tk.StringVar()
+        addr_entry = ttk.Entry(
+            frame,
+            textvariable=addr_var,
+            style="Custom.TEntry",
+            font=("TkFixedFont", 10),
+            width=48,
+            state="readonly",
+        )
+        addr_entry.pack(fill="x", pady=(0, 10))
+
+        copy_btn = ttk.Button(
+            frame,
+            text="Copy Wallet Address",
+            style="Primary.TButton",
+            cursor="pointinghand" if sys.platform == "darwin" else "hand2",
+        )
+        copy_btn.pack(pady=(0, 8))
+
+        note_var = tk.StringVar()
+        ttk.Label(frame, textvariable=note_var, style="Footer.TLabel").pack()
+
+        self._qr_photo_cache: dict[str, tk.PhotoImage] = getattr(self, "_qr_photo_cache", {})
+        net_buttons: list[tuple[str, ttk.Button]] = []
+
+        def select_network(net_name: str, filename: str, address: str) -> None:
+            for name, b in net_buttons:
+                b.configure(style="Primary.TButton" if name == net_name else "Secondary.TButton")
+
+            qr_path = _resource_path("assets", "qr", filename)
+            if qr_path.exists():
+                if filename not in self._qr_photo_cache:
+                    self._qr_photo_cache[filename] = tk.PhotoImage(file=str(qr_path)).subsample(2, 2)
+                photo = self._qr_photo_cache[filename]
+                qr_label.configure(image=photo, text="")
+                qr_label.image = photo
+            else:
+                qr_label.configure(image="", text=f"QR unavailable\n({filename})", foreground="#111111")
+
+            addr_var.set(address)
+            note_var.set(f"Please send only via the {net_name} network.")
+            copy_btn.configure(text="Copy Wallet Address")
+
+        def copy_address() -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(addr_var.get())
+            copy_btn.configure(text="✓ Copied!")
+            win.after(1800, lambda: copy_btn.winfo_exists() and copy_btn.configure(text="Copy Wallet Address"))
+
+        copy_btn.configure(command=copy_address)
+
+        for idx, (net_name, filename, address) in enumerate(DONATION_NETWORKS):
+            btn = ttk.Button(
+                btn_row,
+                text=net_name,
+                style="Secondary.TButton",
+                command=lambda n=net_name, f=filename, a=address: select_network(n, f, a),
+                cursor="pointinghand" if sys.platform == "darwin" else "hand2",
+            )
+            btn.pack(side="left", expand=True, fill="x", padx=(0 if idx == 0 else 6, 0))
+            net_buttons.append((net_name, btn))
+
+        select_network(*DONATION_NETWORKS[0])
 
     def _attach_context_menu(self, widget: ttk.Entry, is_url: bool = False) -> None:
         c = self.colors

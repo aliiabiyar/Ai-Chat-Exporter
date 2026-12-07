@@ -83,6 +83,12 @@ cp "dist/ExporterCore" "$CONTENTS/Resources/ExporterCore"
 if [ -f "Sources/ChatGPTShareExporter/AppIcon.icns" ]; then
   cp "Sources/ChatGPTShareExporter/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 fi
+if [ -d "Sources/ChatGPTShareExporter/Logos" ]; then
+  cp Sources/ChatGPTShareExporter/Logos/*.png "$CONTENTS/Resources/"
+fi
+if [ -d "assets/qr" ]; then
+  cp assets/qr/*.png "$CONTENTS/Resources/"
+fi
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
