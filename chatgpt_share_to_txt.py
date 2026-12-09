@@ -30,13 +30,17 @@ Dependencies
 from __future__ import annotations
 
 import argparse
+import base64
 import html as html_mod
 import json
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 if sys.getrecursionlimit() < 10000:
@@ -1845,13 +1849,260 @@ exit(1)
     return None
 
 
+def _find_chromium_browser() -> Optional[str]:
+    """Find an installed Chromium-based browser (Edge, Chrome, or Brave)."""
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        bases = [
+            os.environ.get("PROGRAMFILES"),
+            os.environ.get("PROGRAMFILES(X86)"),
+            os.environ.get("LOCALAPPDATA"),
+        ]
+        rel_paths = (
+            Path("Microsoft/Edge/Application/msedge.exe"),
+            Path("Google/Chrome/Application/chrome.exe"),
+            Path("BraveSoftware/Brave-Browser/Application/brave.exe"),
+        )
+        for base in bases:
+            if base:
+                for rel in rel_paths:
+                    candidates.append(Path(base) / rel)
+        which_names = ("msedge", "chrome", "brave")
+    elif sys.platform == "darwin":
+        candidates.extend([
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ])
+        which_names = ("google-chrome", "chromium", "microsoft-edge")
+    else:
+        which_names = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")
+
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    for name in which_names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _cdp_ws_connect(ws_url: str) -> socket.socket:
+    rest = ws_url[5:]  # strip ws://
+    hostport, path = rest.split("/", 1)
+    host, port_str = hostport.split(":", 1)
+    sock = socket.create_connection((host, int(port_str)), timeout=15.0)
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        f"GET /{path} HTTP/1.1\r\n"
+        f"Host: {hostport}\r\n"
+        f"Upgrade: websocket\r\n"
+        f"Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        f"Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    sock.sendall(req.encode("ascii"))
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("WebSocket handshake failed")
+        buf += chunk
+    return sock
+
+
+def _cdp_ws_send_bytes(sock: socket.socket, data: bytes, opcode: int = 0x1) -> None:
+    mask = os.urandom(4)
+    header = bytearray([0x80 | opcode])
+    n = len(data)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    header.extend(mask)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    sock.sendall(bytes(header) + masked)
+
+
+def _cdp_ws_send(sock: socket.socket, text: str) -> None:
+    _cdp_ws_send_bytes(sock, text.encode("utf-8"), opcode=0x1)
+
+
+def _cdp_ws_recv(sock: socket.socket) -> str:
+    def read_exact(k: int) -> bytes:
+        out = bytearray()
+        while len(out) < k:
+            chunk = sock.recv(k - len(out))
+            if not chunk:
+                raise EOFError("WebSocket closed")
+            out.extend(chunk)
+        return bytes(out)
+
+    msg_buf = bytearray()
+    while True:
+        b1, b2 = read_exact(2)
+        fin = bool(b1 & 0x80)
+        opcode = b1 & 0x0F
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", read_exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", read_exact(8))[0]
+        if b2 & 0x80:
+            _ = read_exact(4)
+        payload = read_exact(length)
+        if opcode == 0x8:
+            raise EOFError("WebSocket closed by browser")
+        if opcode == 0x9:  # Ping -> Pong
+            _cdp_ws_send_bytes(sock, payload, opcode=0xA)
+            continue
+        if opcode == 0xA:  # Pong
+            continue
+        if opcode in (0x1, 0x0):
+            msg_buf.extend(payload)
+            if fin:
+                return msg_buf.decode("utf-8")
+
+
+def fetch_claude_snapshot_cdp(share_url: str, timeout: float = 40.0) -> Optional[dict]:
+    """Fetch Claude share snapshot using an installed browser (Edge/Chrome/Brave) via CDP.
+
+    Works on Windows, macOS, and Linux without requiring Python or Playwright.
+    Respects system proxy settings (e.g., v2rayN) and passes Cloudflare Turnstile.
+    """
+    browser = _find_chromium_browser()
+    if not browser:
+        return None
+    m = SHARE_ID_RE.search(share_url)
+    if not m:
+        return None
+    share_id = m.group(1).lower()
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    tmpdir = tempfile.mkdtemp(prefix="ai_exporter_cdp_")
+    cmd = [
+        browser,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={tmpdir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=900,700",
+        "--window-position=-2400,-2400",
+        share_url,
+    ]
+    popen_kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    sock: Optional[socket.socket] = None
+    try:
+        ws_url = None
+        for _ in range(40):
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1.0) as resp:
+                    targets = json.loads(resp.read())
+                for t in targets:
+                    if t.get("type") == "page" and "webSocketDebuggerUrl" in t:
+                        ws_url = t["webSocketDebuggerUrl"]
+                        break
+                if ws_url:
+                    break
+            except Exception:
+                time.sleep(0.25)
+
+        if not ws_url:
+            return None
+
+        sock = _cdp_ws_connect(ws_url)
+        deadline = time.time() + timeout
+        msg_id = 0
+        js_expr = f"""
+        (async () => {{
+            try {{
+                if (location.href === "about:blank") return JSON.stringify({{pending: "blank"}});
+                const res = await fetch("/api/chat_snapshots/{share_id}");
+                if (!res.ok) return JSON.stringify({{pending: res.status}});
+                const data = await res.json();
+                return JSON.stringify(data);
+            }} catch (e) {{
+                return JSON.stringify({{pending: String(e)}});
+            }}
+        }})()
+        """
+
+        while time.time() < deadline:
+            msg_id += 1
+            _cdp_ws_send(
+                sock,
+                json.dumps({
+                    "id": msg_id,
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": js_expr,
+                        "awaitPromise": True,
+                        "returnByValue": True,
+                    },
+                }),
+            )
+            while True:
+                resp = json.loads(_cdp_ws_recv(sock))
+                if resp.get("id") != msg_id:
+                    continue
+                val = resp.get("result", {}).get("result", {}).get("value", "")
+                if val and '"uuid"' in val:
+                    data = json.loads(val)
+                    if isinstance(data, dict) and "uuid" in data:
+                        return data
+                break
+            time.sleep(1.0)
+    except Exception:
+        return None
+    finally:
+        if sock is not None:
+            try:
+                _cdp_ws_send(sock, json.dumps({"id": 9999, "method": "Browser.close"}))
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return None
+
+
 def export_claude(url: str, raw_json_out: Optional[Path] = None):
     share_url = normalize_claude_url(url)
 
     # 1. On macOS, try system WebKit first (pure native, 0 downloads required)
     conversation = fetch_claude_snapshot_webkit(share_url)
 
-    # 2. If WebKit is not available or didn't succeed, fallback to Playwright/Chrome
+    # 2. Try installed Chromium browser (Edge/Chrome/Brave) via pure-Python CDP
+    if not conversation:
+        conversation = fetch_claude_snapshot_cdp(share_url)
+
+    # 3. Fallback to Playwright if available
     if not conversation:
         if ensure_playwright():
             conversation = fetch_claude_conversation(share_url)
@@ -1860,7 +2111,8 @@ def export_claude(url: str, raw_json_out: Optional[Path] = None):
 
     if not conversation:
         raise RuntimeError(
-            "Could not fetch Claude share conversation. Ensure you have internet access and the link is public."
+            "Could not fetch Claude share conversation. Ensure you have internet access, "
+            "Edge/Chrome is installed (on Windows), and the share link is public."
         )
 
     if raw_json_out:
@@ -2033,7 +2285,9 @@ def main(argv=None) -> int:
                 out_name = safe_filename(title, fallback) + ".txt"
                 if args.output:
                     out_path = Path(args.output)
-                    if out_path.name.lower() == "conversation.txt":
+                    if out_path.is_dir() or out_path.suffix.lower() != ".txt":
+                        out_path = out_path / out_name
+                    elif out_path.name.lower() == "conversation.txt":
                         out_path = out_path.with_name(out_name)
                 else:
                     out_path = Path(__file__).parent / "exported chats" / out_name

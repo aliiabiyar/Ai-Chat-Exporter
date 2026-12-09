@@ -52,13 +52,14 @@ echo Building AI Chat Exporter for Windows...
 "%BUILD_PY%" -m PyInstaller ^
     --noconfirm --clean --onefile --windowed ^
     --name "AI Chat Exporter" ^
+    --icon "assets\AppIcon.ico" ^
     --strip ^
     --exclude-module unittest ^
     --exclude-module pydoc ^
     --exclude-module doctest ^
     --exclude-module test ^
     --add-data "chatgpt_share_to_txt.py;." ^
-    --add-data "assets\qr;assets\qr" ^
+    --add-data "assets;assets" ^
     app.py
 
 if errorlevel 1 (

@@ -182,7 +182,7 @@ private final class ExporterModel: ObservableObject {
     @Published var service: ExportService = .chatgpt
     @Published var shareLink = ""
     @Published var outputPath = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Documents/AI Chat Exporter/exported chats/conversation.txt").path
+        .appendingPathComponent("Documents/AI Chat Exporter/exported chats").path
     @Published var isExporting = false
     @Published var status = "Paste a public share link to get started."
     @Published var isError = false
@@ -232,11 +232,13 @@ private final class ExporterModel: ObservableObject {
     }
 
     func chooseOutput() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = URL(fileURLWithPath: outputPath).lastPathComponent
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.title = "Choose where to save the transcript"
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: outputPath)
+        panel.title = "Choose where to save transcripts"
         if panel.runModal() == .OK, let url = panel.url { outputPath = url.path }
     }
 
@@ -270,7 +272,9 @@ private final class ExporterModel: ObservableObject {
                 let transcript = self.renderClaudeTranscript(snapshot: snapshot, sourceUrl: "https://claude.ai/share/\(shareId)")
                 do {
                     var destURL = URL(fileURLWithPath: destination)
-                    if destURL.lastPathComponent.lowercased() == "conversation.txt" {
+                    var isDir: ObjCBool = false
+                    let existsAsDir = FileManager.default.fileExists(atPath: destURL.path, isDirectory: &isDir) && isDir.boolValue
+                    if existsAsDir || destURL.pathExtension.lowercased() != "txt" || destURL.lastPathComponent.lowercased() == "conversation.txt" {
                         let rawTitle = ((snapshot["snapshot_name"] as? String) ?? (snapshot["title"] as? String) ?? "")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         let sanitized = rawTitle
@@ -279,7 +283,8 @@ private final class ExporterModel: ObservableObject {
                             .replacingOccurrences(of: "\\", with: "-")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         let fileName = (sanitized.isEmpty ? "claude-conversation" : String(sanitized.prefix(80))) + ".txt"
-                        destURL = destURL.deletingLastPathComponent().appendingPathComponent(fileName)
+                        let folderURL = (!existsAsDir && destURL.pathExtension.lowercased() == "txt") ? destURL.deletingLastPathComponent() : destURL
+                        destURL = folderURL.appendingPathComponent(fileName)
                     }
                     try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try transcript.write(to: destURL, atomically: true, encoding: .utf8)
@@ -534,10 +539,10 @@ private struct ExporterView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 9) {
-                    fieldLabel("SAVE OUTPUT AS", detail: "Text file · .txt")
+                    fieldLabel("SAVE OUTPUT AS", detail: "Output folder · .txt")
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.text").foregroundStyle(Palette.muted).font(.system(size: 13))
-                        TextField("Choose a destination", text: $model.outputPath)
+                        Image(systemName: "folder").foregroundStyle(Palette.muted).font(.system(size: 13))
+                        TextField("Choose a destination folder", text: $model.outputPath)
                             .textFieldStyle(.plain).font(.system(size: 12, design: .monospaced))
                             .disabled(model.isExporting)
                         Button("Browse…", action: model.chooseOutput)
