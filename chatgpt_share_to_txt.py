@@ -164,6 +164,64 @@ def normalize_gemini_url(raw: str) -> str:
 # Fetching (ChatGPT - pure HTTP)
 # ---------------------------------------------------------------------------
 
+def _curl_get_text(url: str, accept: str, timeout: float = 30.0) -> Optional[str]:
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        return None
+    popen_kwargs: dict = {"capture_output": True}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            [
+                curl_bin, "-sSLf", "--compressed",
+                "--max-time", str(int(timeout)),
+                "-A", DEFAULT_UA,
+                "-H", f"Accept: {accept}",
+                "-H", "Accept-Language: en-US,en;q=0.9",
+                url,
+            ],
+            **popen_kwargs,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout.decode("utf-8", errors="replace")
+    except Exception:
+        pass
+    return None
+
+
+def fetch_chatgpt_share_api(share_url: str, timeout: float = 30.0) -> Optional[dict]:
+    """Fetch ChatGPT conversation JSON directly from /backend-api/share/<id>."""
+    m = re.search(r"/share/([0-9a-fA-F-]+)", share_url)
+    if not m:
+        return None
+    api_url = f"https://chatgpt.com/backend-api/share/{m.group(1)}"
+    raw_text: Optional[str] = None
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": DEFAULT_UA,
+            "Accept": "application/json",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_text = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        raw_text = _curl_get_text(api_url, "application/json", timeout=timeout)
+
+    if not raw_text:
+        return None
+    try:
+        data = json.loads(raw_text)
+        if isinstance(data, dict) and (data.get("linear_conversation") or data.get("mapping")):
+            return data
+    except Exception:
+        pass
+    return None
+
+
 def fetch_share_html(url: str, timeout: float = 30.0) -> str:
     req = urllib.request.Request(
         url,
@@ -173,14 +231,25 @@ def fetch_share_html(url: str, timeout: float = 30.0) -> str:
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    for charset in ("utf-8", "utf-8-sig", "latin-1"):
-        try:
-            return raw.decode(charset)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        for charset in ("utf-8", "utf-8-sig", "latin-1"):
+            try:
+                return raw.decode(charset)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        if exc.code in (403, 429, 502, 503, 504):
+            html = _curl_get_text(
+                url,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                timeout=timeout,
+            )
+            if html:
+                return html
+        raise
 
 
 def looks_like_dead_share(html: str) -> bool:
@@ -1204,12 +1273,13 @@ def find_conversation(root) -> Optional[dict]:
 
 
 def extract_message_wrappers(conversation: dict) -> list:
-    nodes = conversation.get("nodes")
-    if isinstance(nodes, list):
-        return [n for n in nodes if isinstance(n, dict)]
-    msgs = conversation.get("messages")
-    if isinstance(msgs, list):
-        return [m for m in msgs if isinstance(m, dict)]
+    for key in ("nodes", "linear_conversation", "messages"):
+        seq = conversation.get(key)
+        if isinstance(seq, list):
+            return [n for n in seq if isinstance(n, dict)]
+    mapping = conversation.get("mapping")
+    if isinstance(mapping, dict):
+        return [n for n in mapping.values() if isinstance(n, dict)]
     return []
 
 
@@ -1740,34 +1810,45 @@ def safe_filename(title: str, fallback: str) -> str:
 
 def export_chatgpt(url: str, raw_json_out: Optional[Path] = None):
     share_url = normalize_chatgpt_url(url)
-    html = fetch_share_html(share_url)
 
-    if looks_like_dead_share(html):
-        raise RuntimeError(
-            "This share link is dead / private ('Can't load shared conversation'). "
-            "Open the link in your browser to double-check it still works."
-        )
+    # 1. Try direct JSON API first (fast, avoids SSR 503 timeouts on large chats)
+    conversation = fetch_chatgpt_share_api(share_url)
+    messages: list[dict] = []
+    if conversation:
+        if raw_json_out:
+            _dump_raw(conversation, raw_json_out)
+        messages = extract_messages(conversation)
 
-    # 1. Try Octane format (ChatGPT current state format)
-    conversation, messages = extract_octane_conversation(html)
-    if conversation and raw_json_out:
-        _dump_raw(conversation.get("raw") or conversation, raw_json_out)
-
-    # 2. Try TurboStream format (ChatGPT ReactRouter format)
+    # 2. Fallback to HTML parsing (Octane / TurboStream / DOM)
     if not messages:
-        payloads = extract_stream_payloads(html)
-        if payloads:
-            decoder = parse_stream_rows(payloads)
-            root = decoder.decode()
-            if raw_json_out:
-                _dump_raw(root, raw_json_out)
-            conversation = find_conversation(root)
-            if conversation:
-                messages = extract_messages(conversation)
+        html = fetch_share_html(share_url)
 
-    # 3. Fallback to DOM parsing
-    if not messages:
-        messages = parse_dom_fallback(html)
+        if looks_like_dead_share(html):
+            raise RuntimeError(
+                "This share link is dead / private ('Can't load shared conversation'). "
+                "Open the link in your browser to double-check it still works."
+            )
+
+        # 2a. Octane format
+        conversation, messages = extract_octane_conversation(html)
+        if conversation and raw_json_out:
+            _dump_raw(conversation.get("raw") or conversation, raw_json_out)
+
+        # 2b. TurboStream format (ReactRouter)
+        if not messages:
+            payloads = extract_stream_payloads(html)
+            if payloads:
+                decoder = parse_stream_rows(payloads)
+                root = decoder.decode()
+                if raw_json_out:
+                    _dump_raw(root, raw_json_out)
+                conversation = find_conversation(root)
+                if conversation:
+                    messages = extract_messages(conversation)
+
+        # 2c. DOM fallback
+        if not messages:
+            messages = parse_dom_fallback(html)
 
     if not messages:
         raise RuntimeError(
